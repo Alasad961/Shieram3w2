@@ -1,0 +1,91 @@
+export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE';
+
+export type QueryParams = Record<string, string | number | boolean | undefined>;
+
+export interface RequestOptions<TBody = unknown> {
+  method?: HttpMethod;
+  params?: QueryParams;
+  body?: TBody;
+  headers?: Record<string, string>;
+}
+
+export type ApiError =
+  | { kind: 'http'; status: number; statusText: string; message: string }
+  | { kind: 'network'; message: string; cause?: unknown }
+  | { kind: 'parse'; message: string; cause?: unknown };
+
+export type Result<T> =
+  | { ok: true; status: number; data: T }
+  | { ok: false; error: ApiError };
+
+function buildUrl(url: string, params?: QueryParams): string {
+  if (!params) return url;
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined) search.set(key, String(value));
+  }
+  const qs = search.toString();
+  if (!qs) return url;
+  return url.includes('?') ? `${url}&${qs}` : `${url}?${qs}`;
+}
+
+export async function request<T, TBody = unknown>(
+  url: string,
+  options: RequestOptions<TBody> = {}
+): Promise<Result<T>> {
+  const { method = 'GET', params, body, headers = {} } = options;
+  const finalUrl = buildUrl(url, params);
+
+  const requestHeaders: Record<string, string> = { ...headers };
+  if (body !== undefined && !requestHeaders['Content-Type']) {
+    requestHeaders['Content-Type'] = 'application/json';
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(finalUrl, {
+      method,
+      headers: requestHeaders,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      error: {
+        kind: 'network',
+        message: err instanceof Error ? err.message : 'Network request failed',
+        cause: err,
+      },
+    };
+  }
+
+  if (!response.ok) {
+    return {
+      ok: false,
+      error: {
+        kind: 'http',
+        status: response.status,
+        statusText: response.statusText,
+        message: `Request failed with status ${response.status}`,
+      },
+    };
+  }
+
+  if (response.status === 204) {
+    return { ok: true, status: response.status, data: undefined as T };
+  }
+
+  try {
+    const data = (await response.json()) as T;
+    return { ok: true, status: response.status, data };
+  } catch (err) {
+    return {
+      ok: false,
+      error: {
+        kind: 'parse',
+        message: 'Failed to parse JSON response',
+        cause: err,
+      },
+    };
+  }
+}
